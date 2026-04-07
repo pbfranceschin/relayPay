@@ -11,12 +11,12 @@ async function main() {
   const registryAddr = await notaryRegistry.getAddress();
   console.log("NotaryRegistry deployed to:", registryAddr);
 
-  // 2. SimplePaymentVerifier
-  const Verifier = await ethers.getContractFactory("SimplePaymentVerifier");
+  // 2. EIP712PaymentVerifier
+  const Verifier = await ethers.getContractFactory("EIP712PaymentVerifier");
   const verifier = await Verifier.deploy();
   await verifier.waitForDeployment();
   const verifierAddr = await verifier.getAddress();
-  console.log("SimplePaymentVerifier deployed to:", verifierAddr);
+  console.log("EIP712PaymentVerifier deployed to:", verifierAddr);
 
   // 3. RelayPayEscrow
   const PROTOCOL_FEE_BPS = 30;          // 0.3%
@@ -46,11 +46,11 @@ async function main() {
   console.log("Registered notary:", notaryWallet.address);
 
   console.log("\n--- Deployment Summary ---");
-  console.log("NotaryRegistry:        ", registryAddr);
-  console.log("SimplePaymentVerifier: ", verifierAddr);
-  console.log("RelayPayEscrow:        ", escrowAddr);
-  console.log("Notary (random wallet):", notaryWallet.address);
-  console.log("Treasury:              ", treasury);
+  console.log("NotaryRegistry:         ", registryAddr);
+  console.log("EIP712PaymentVerifier:  ", verifierAddr);
+  console.log("RelayPayEscrow:         ", escrowAddr);
+  console.log("Notary (random wallet): ", notaryWallet.address);
+  console.log("Treasury:               ", treasury);
 }
 
 main().catch((error) => {

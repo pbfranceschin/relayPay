@@ -16,15 +16,18 @@ export async function deployProtocolFixture() {
   // Register the notary
   await notaryRegistry.addNotary(notaryWallet.address);
 
-  // Deploy SimplePaymentVerifier
-  const Verifier = await ethers.getContractFactory("SimplePaymentVerifier");
+  // Deploy EIP712PaymentVerifier (production verifier)
+  const Verifier = await ethers.getContractFactory("EIP712PaymentVerifier");
   const verifier = await Verifier.deploy();
+  const verifierAddress = await verifier.getAddress();
+
+  const chainId = (await ethers.provider.getNetwork()).chainId;
 
   // Deploy RelayPayEscrow
   const Escrow = await ethers.getContractFactory("RelayPayEscrow");
   const escrow = await Escrow.deploy(
     owner.address,
-    await verifier.getAddress(),
+    verifierAddress,
     await notaryRegistry.getAddress(),
     treasury.address,
     PROTOCOL_FEE_BPS,
@@ -42,6 +45,8 @@ export async function deployProtocolFixture() {
     escrow,
     notaryRegistry,
     verifier,
+    verifierAddress,
+    chainId,
     token,
     owner,
     depositor,

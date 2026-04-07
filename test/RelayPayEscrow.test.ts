@@ -5,7 +5,7 @@ import {
   time,
 } from "@nomicfoundation/hardhat-toolbox/network-helpers";
 import { deployProtocolFixture } from "./helpers/fixtures";
-import { createAttestation, samplePaymentDetails } from "./helpers/attestation";
+import { createEIP712Attestation, samplePaymentDetails } from "./helpers/attestation";
 
 const ONE_HOUR = 3600;
 const ONE_DAY = 86400;
@@ -242,7 +242,7 @@ describe("RelayPayEscrow", function () {
       const { details } = await createERC20Order(f);
       await f.escrow.connect(f.relayer).claimOrder(0);
 
-      const { attestation, signature } = await createAttestation(details, f.notaryWallet);
+      const { attestation, signature } = await createEIP712Attestation(details, f.notaryWallet, f.verifierAddress, f.chainId);
 
       await expect(
         f.escrow.connect(f.relayer).submitProof(0, attestation, signature)
@@ -258,7 +258,7 @@ describe("RelayPayEscrow", function () {
       const { details } = await createERC20Order(f);
       await f.escrow.connect(f.relayer).claimOrder(0);
 
-      const { attestation, signature } = await createAttestation(details, f.notaryWallet);
+      const { attestation, signature } = await createEIP712Attestation(details, f.notaryWallet, f.verifierAddress, f.chainId);
 
       await expect(
         f.escrow.connect(f.relayer2).submitProof(0, attestation, signature)
@@ -273,7 +273,7 @@ describe("RelayPayEscrow", function () {
       const order = await f.escrow.orders(0);
       await time.increaseTo(Number(order.fulfillmentDeadline) + 1);
 
-      const { attestation, signature } = await createAttestation(details, f.notaryWallet);
+      const { attestation, signature } = await createEIP712Attestation(details, f.notaryWallet, f.verifierAddress, f.chainId);
 
       await expect(
         f.escrow.connect(f.relayer).submitProof(0, attestation, signature)
@@ -284,7 +284,7 @@ describe("RelayPayEscrow", function () {
       const f = await loadFixture(deployProtocolFixture);
       const { details } = await createERC20Order(f);
 
-      const { attestation, signature } = await createAttestation(details, f.notaryWallet);
+      const { attestation, signature } = await createEIP712Attestation(details, f.notaryWallet, f.verifierAddress, f.chainId);
 
       await expect(
         f.escrow.connect(f.relayer).submitProof(0, attestation, signature)
@@ -297,7 +297,7 @@ describe("RelayPayEscrow", function () {
       await f.escrow.connect(f.relayer).claimOrder(0);
 
       const fakeNotary = ethers.Wallet.createRandom();
-      const { attestation, signature } = await createAttestation(details, fakeNotary);
+      const { attestation, signature } = await createEIP712Attestation(details, fakeNotary, f.verifierAddress, f.chainId);
 
       await expect(
         f.escrow.connect(f.relayer).submitProof(0, attestation, signature)
@@ -310,7 +310,7 @@ describe("RelayPayEscrow", function () {
       await f.escrow.connect(f.relayer).claimOrder(0);
 
       const wrongDetails = { ...details, fiatAmount: 999_99n };
-      const { attestation, signature } = await createAttestation(wrongDetails, f.notaryWallet);
+      const { attestation, signature } = await createEIP712Attestation(wrongDetails, f.notaryWallet, f.verifierAddress, f.chainId);
 
       await expect(
         f.escrow.connect(f.relayer).submitProof(0, attestation, signature)
@@ -326,7 +326,7 @@ describe("RelayPayEscrow", function () {
         ...details,
         fiatRecipient: ethers.keccak256(ethers.toUtf8Bytes("wrong@pix.com")),
       };
-      const { attestation, signature } = await createAttestation(wrongDetails, f.notaryWallet);
+      const { attestation, signature } = await createEIP712Attestation(wrongDetails, f.notaryWallet, f.verifierAddress, f.chainId);
 
       await expect(
         f.escrow.connect(f.relayer).submitProof(0, attestation, signature)
@@ -342,7 +342,7 @@ describe("RelayPayEscrow", function () {
         ...details,
         paymentMethod: ethers.keccak256(ethers.toUtf8Bytes("wrong-method")),
       };
-      const { attestation, signature } = await createAttestation(wrongDetails, f.notaryWallet);
+      const { attestation, signature } = await createEIP712Attestation(wrongDetails, f.notaryWallet, f.verifierAddress, f.chainId);
 
       await expect(
         f.escrow.connect(f.relayer).submitProof(0, attestation, signature)
@@ -355,13 +355,13 @@ describe("RelayPayEscrow", function () {
       // First order: create, claim, prove
       const { details: d1 } = await createERC20Order(f);
       await f.escrow.connect(f.relayer).claimOrder(0);
-      const { attestation: a1, signature: s1 } = await createAttestation(d1, f.notaryWallet);
+      const { attestation: a1, signature: s1 } = await createEIP712Attestation(d1, f.notaryWallet, f.verifierAddress, f.chainId);
       await f.escrow.connect(f.relayer).submitProof(0, a1, s1);
 
       // Second order with same transactionId
       const { details: d2 } = await createERC20Order(f);
       await f.escrow.connect(f.relayer).claimOrder(1);
-      const { attestation: a2, signature: s2 } = await createAttestation(d2, f.notaryWallet);
+      const { attestation: a2, signature: s2 } = await createEIP712Attestation(d2, f.notaryWallet, f.verifierAddress, f.chainId);
 
       await expect(
         f.escrow.connect(f.relayer).submitProof(1, a2, s2)
@@ -377,7 +377,7 @@ describe("RelayPayEscrow", function () {
       const { details, amount } = await createERC20Order(f);
       await f.escrow.connect(f.relayer).claimOrder(0);
 
-      const { attestation, signature } = await createAttestation(details, f.notaryWallet);
+      const { attestation, signature } = await createEIP712Attestation(details, f.notaryWallet, f.verifierAddress, f.chainId);
       await f.escrow.connect(f.relayer).submitProof(0, attestation, signature);
 
       await f.escrow.finalizeSettlement(0);
@@ -392,7 +392,7 @@ describe("RelayPayEscrow", function () {
       const { details } = await createERC20Order(f, { amount });
       await f.escrow.connect(f.relayer).claimOrder(0);
 
-      const { attestation, signature } = await createAttestation(details, f.notaryWallet);
+      const { attestation, signature } = await createEIP712Attestation(details, f.notaryWallet, f.verifierAddress, f.chainId);
       await f.escrow.connect(f.relayer).submitProof(0, attestation, signature);
 
       const expectedFee = (amount * BigInt(f.PROTOCOL_FEE_BPS)) / 10_000n;
@@ -415,7 +415,7 @@ describe("RelayPayEscrow", function () {
       const { details } = await createETHOrder(f, { amount });
       await f.escrow.connect(f.relayer).claimOrder(0);
 
-      const { attestation, signature } = await createAttestation(details, f.notaryWallet);
+      const { attestation, signature } = await createEIP712Attestation(details, f.notaryWallet, f.verifierAddress, f.chainId);
       await f.escrow.connect(f.relayer).submitProof(0, attestation, signature);
 
       const expectedFee = (amount * BigInt(f.PROTOCOL_FEE_BPS)) / 10_000n;
@@ -442,7 +442,7 @@ describe("RelayPayEscrow", function () {
       const { details } = await createERC20Order(f);
       await f.escrow.connect(f.relayer).claimOrder(0);
 
-      const { attestation, signature } = await createAttestation(details, f.notaryWallet);
+      const { attestation, signature } = await createEIP712Attestation(details, f.notaryWallet, f.verifierAddress, f.chainId);
       await f.escrow.connect(f.relayer).submitProof(0, attestation, signature);
 
       await expect(f.escrow.finalizeSettlement(0)).to.be.revertedWith(
@@ -544,7 +544,7 @@ describe("RelayPayEscrow", function () {
       const f = await loadFixture(deployProtocolFixture);
       const { details } = await createERC20Order(f);
       await f.escrow.connect(f.relayer).claimOrder(0);
-      const { attestation, signature } = await createAttestation(details, f.notaryWallet);
+      const { attestation, signature } = await createEIP712Attestation(details, f.notaryWallet, f.verifierAddress, f.chainId);
       await f.escrow.connect(f.relayer).submitProof(0, attestation, signature);
       await f.escrow.finalizeSettlement(0);
 
@@ -612,13 +612,13 @@ describe("RelayPayEscrow", function () {
       // Order 0: full lifecycle to Proven
       const { details: d0 } = await createERC20Order(f);
       await f.escrow.connect(f.relayer).claimOrder(0);
-      const { attestation: a0, signature: s0 } = await createAttestation(d0, f.notaryWallet);
+      const { attestation: a0, signature: s0 } = await createEIP712Attestation(d0, f.notaryWallet, f.verifierAddress, f.chainId);
       await f.escrow.connect(f.relayer).submitProof(0, a0, s0);
 
       // Order 1: different order, same transactionId via same details
       const { details: d1 } = await createERC20Order(f);
       await f.escrow.connect(f.relayer).claimOrder(1);
-      const { attestation: a1, signature: s1 } = await createAttestation(d1, f.notaryWallet);
+      const { attestation: a1, signature: s1 } = await createEIP712Attestation(d1, f.notaryWallet, f.verifierAddress, f.chainId);
 
       await expect(
         f.escrow.connect(f.relayer).submitProof(1, a1, s1)
@@ -686,7 +686,7 @@ describe("RelayPayEscrow", function () {
       await f.escrow.connect(f.relayer).claimOrder(0);
 
       // Prove
-      const { attestation, signature } = await createAttestation(details, f.notaryWallet);
+      const { attestation, signature } = await createEIP712Attestation(details, f.notaryWallet, f.verifierAddress, f.chainId);
       await f.escrow.connect(f.relayer).submitProof(0, attestation, signature);
 
       // Settle
@@ -707,7 +707,7 @@ describe("RelayPayEscrow", function () {
 
       await f.escrow.connect(f.relayer).claimOrder(0);
 
-      const { attestation, signature } = await createAttestation(details, f.notaryWallet);
+      const { attestation, signature } = await createEIP712Attestation(details, f.notaryWallet, f.verifierAddress, f.chainId);
       await f.escrow.connect(f.relayer).submitProof(0, attestation, signature);
 
       const relayerBefore = await ethers.provider.getBalance(f.relayer.address);
@@ -764,7 +764,7 @@ describe("RelayPayEscrow", function () {
       await f.escrow.connect(f.relayer2).claimOrder(0);
 
       // Prove and settle with relayer2
-      const { attestation, signature } = await createAttestation(details, f.notaryWallet);
+      const { attestation, signature } = await createEIP712Attestation(details, f.notaryWallet, f.verifierAddress, f.chainId);
       await f.escrow.connect(f.relayer2).submitProof(0, attestation, signature);
       await f.escrow.finalizeSettlement(0);
 
