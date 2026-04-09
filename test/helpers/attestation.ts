@@ -1,13 +1,13 @@
 import { ethers } from "hardhat";
 import { HDNodeWallet, Wallet } from "ethers";
+import {
+  PaymentDetailsInput,
+  EIP712_DOMAIN_NAME,
+  EIP712_DOMAIN_VERSION,
+  EIP712_TYPES,
+} from "../../services/shared/types";
 
-export interface PaymentDetailsInput {
-  serverIdentity: string;
-  paymentMethod: string;
-  fiatAmount: bigint;
-  fiatRecipient: string;
-  transactionId: string;
-}
+export type { PaymentDetailsInput };
 
 // ── SimplePaymentVerifier (eth_sign) ────────────────────────────
 
@@ -28,19 +28,6 @@ export async function createAttestation(
 }
 
 // ── EIP712PaymentVerifier ───────────────────────────────────────
-
-const EIP712_DOMAIN_NAME = "RelayPayVerifier";
-const EIP712_DOMAIN_VERSION = "1";
-
-const EIP712_TYPES = {
-  PaymentDetails: [
-    { name: "serverIdentity", type: "bytes32" },
-    { name: "paymentMethod", type: "bytes32" },
-    { name: "fiatAmount", type: "uint256" },
-    { name: "fiatRecipient", type: "bytes32" },
-    { name: "transactionId", type: "bytes32" },
-  ],
-};
 
 /**
  * ABI-encode a PaymentDetails struct and sign it as EIP-712 typed data,
