@@ -17,6 +17,9 @@ coverage.json
 .env
 .env.*
 
+# TLSNotary prover (cloned repo, built locally)
+prover/
+
 # OS
 .DS_Store
 Thumbs.db

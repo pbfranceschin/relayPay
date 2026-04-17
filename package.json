@@ -9,11 +9,16 @@
     "deploy:local": "hardhat run scripts/deploy.ts --network localhost",
     "services:attestation": "npx ts-node services/attestation/server.ts",
     "services:relayer": "npx ts-node services/relayer/agent.ts",
-    "services:e2e": "hardhat run services/integration/e2e.ts"
+    "services:e2e": "hardhat run services/integration/e2e.ts",
+    "prover:build": "cd prover && cargo build --release --example mp_prove --example mp_present --example mp_verify",
+    "prover:prove": "cd prover && cargo run --release --example mp_prove",
+    "prover:present": "cd prover && cargo run --release --example mp_present",
+    "prover:verify": "cd prover && cargo run --release --example mp_verify"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-toolbox": "^5.0.0",
     "@types/express": "^5.0.6",
+    "dotenv": "^17.4.1",
     "hardhat": "^2.28.6"
   },
   "dependencies": {

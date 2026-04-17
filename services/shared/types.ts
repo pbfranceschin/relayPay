@@ -15,7 +15,7 @@ export interface PaymentDetailsInput {
 export const EIP712_DOMAIN_NAME = "RelayPayVerifier";
 export const EIP712_DOMAIN_VERSION = "1";
 
-export const EIP712_TYPES = {
+export const EIP712_TYPES: Record<string, Array<{ name: string; type: string }>> = {
   PaymentDetails: [
     { name: "serverIdentity", type: "bytes32" },
     { name: "paymentMethod", type: "bytes32" },
@@ -23,7 +23,7 @@ export const EIP712_TYPES = {
     { name: "fiatRecipient", type: "bytes32" },
     { name: "transactionId", type: "bytes32" },
   ],
-} as const;
+};
 
 // ── ABI encoding ────────────────────────────────────────────────
 
