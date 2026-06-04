@@ -1,10 +1,6 @@
 import { ethers, Contract, Wallet, JsonRpcProvider, Signer, NonceManager } from "ethers";
 import { RelayerConfig, loadConfig, ESCROW_ABI } from "./config";
-import {
-  sendPixPayout,
-  waitForPayoutSettlement,
-  MERCADOPAGO_API_HOST,
-} from "../shared/mercadopago";
+import { PayoutProvider, createPayoutProvider } from "../shared/payout";
 import { createPresentation } from "../shared/prover";
 
 // ── Order status enum (mirrors Solidity) ────────────────────────
@@ -41,6 +37,7 @@ async function requestAttestationWithPresentation(
   serviceUrl: string,
   presentationBytes: Buffer,
   paymentMethod: string,
+  provider: string,
 ): Promise<{ attestation: string; signature: string }> {
   const res = await fetch(`${serviceUrl}/attest-presentation`, {
     method: "POST",
@@ -48,6 +45,7 @@ async function requestAttestationWithPresentation(
     body: JSON.stringify({
       presentation: presentationBytes.toString("base64"),
       paymentMethod,
+      provider,
     }),
   });
 
@@ -64,15 +62,15 @@ async function requestAttestationWithPresentation(
 interface FiatPaymentResult {
   serverIdentity: string;
   transactionId: string;
-  mpTransactionId?: string;
+  providerTransactionId?: string;
+  providerName?: string;
 }
 
-function mockFiatPayment(order: {
-  fiatAmount: bigint;
-  fiatRecipient: string;
-  paymentMethod: string;
-}): FiatPaymentResult {
-  const serverIdentity = ethers.keccak256(ethers.toUtf8Bytes(MERCADOPAGO_API_HOST));
+function mockFiatPayment(
+  order: { fiatAmount: bigint; fiatRecipient: string; paymentMethod: string },
+  apiHost: string,
+): FiatPaymentResult {
+  const serverIdentity = ethers.keccak256(ethers.toUtf8Bytes(apiHost));
   const transactionId = ethers.keccak256(
     ethers.toUtf8Bytes(`mock-tx-${Date.now()}-${Math.random().toString(36).slice(2)}`)
   );
@@ -83,55 +81,50 @@ function mockFiatPayment(order: {
 async function realFiatPayment(
   order: { fiatAmount: bigint; fiatRecipient: string; paymentMethod: string },
   orderId: number,
-  mpConfig: {
-    accessToken: string;
-    pixKeyType: "CPF" | "EMAIL" | "PHONE" | "EVP";
+  provider: PayoutProvider,
+  opts: {
+    pixKeyType: "CPF" | "CNPJ" | "EMAIL" | "PHONE" | "EVP";
     pixKeyValue: string;
-    testMode: boolean;
     pollTimeoutMs: number;
     pollIntervalMs: number;
-    acceptProcessedOnTimeout: boolean;
   },
 ): Promise<FiatPaymentResult> {
   const amountReais = Number(order.fiatAmount) / 100;
 
-  console.log(`  [pix-pay] Sending R$${amountReais.toFixed(2)} via PIX...`);
+  console.log(`  [pix-pay] Sending R$${amountReais.toFixed(2)} via PIX (${provider.name})...`);
 
-  const payout = await sendPixPayout({
-    accessToken: mpConfig.accessToken,
+  const payout = await provider.sendPayout({
     amount: amountReais,
-    pixKeyType: mpConfig.pixKeyType,
-    pixKeyValue: mpConfig.pixKeyValue,
+    pixKeyType: opts.pixKeyType,
+    pixKeyValue: opts.pixKeyValue,
     externalReference: `relaypay-order-${orderId}-${Date.now()}`,
-    testMode: mpConfig.testMode,
   });
 
   console.log(`  [pix-pay] Payout created: id=${payout.id} status=${payout.status}`);
 
-  const final = await waitForPayoutSettlement(
-    mpConfig.accessToken,
-    payout.id,
-    {
-      testMode: mpConfig.testMode,
-      timeoutMs: mpConfig.pollTimeoutMs,
-      pollIntervalMs: mpConfig.pollIntervalMs,
-      acceptProcessedOnTimeout: mpConfig.acceptProcessedOnTimeout,
-    },
-  );
+  const final = await provider.waitForSettlement(payout.id, {
+    timeoutMs: opts.pollTimeoutMs,
+    pollIntervalMs: opts.pollIntervalMs,
+  });
 
   console.log(`  [pix-pay] Payout settled: status=${final.status}`);
 
-  if (["failed", "refunded", "expired"].includes(final.status)) {
+  if (final.isTerminalFailure) {
     throw new Error(`PIX payout failed with status: ${final.status}`);
   }
-  if (final.status !== "approved" && final.status !== "processed") {
+  if (!final.isTerminalSuccess) {
     throw new Error(`PIX payout unexpected status: ${final.status}`);
   }
 
-  const serverIdentity = ethers.keccak256(ethers.toUtf8Bytes(MERCADOPAGO_API_HOST));
+  const serverIdentity = ethers.keccak256(ethers.toUtf8Bytes(provider.apiHost));
   const transactionId = ethers.keccak256(ethers.toUtf8Bytes(payout.id));
 
-  return { serverIdentity, transactionId, mpTransactionId: payout.id };
+  return {
+    serverIdentity,
+    transactionId,
+    providerTransactionId: payout.id,
+    providerName: provider.name,
+  };
 }
 
 // ── Relayer Agent ───────────────────────────────────────────────
@@ -142,13 +135,11 @@ export interface RelayerAgentOpts {
   attestationServiceUrl: string;
   pollIntervalMs?: number;
   mockMode?: boolean;
-  mercadoPagoAccessToken?: string;
-  pixKeyType?: "CPF" | "EMAIL" | "PHONE" | "EVP";
+  payoutProvider?: PayoutProvider;
+  pixKeyType?: "CPF" | "CNPJ" | "EMAIL" | "PHONE" | "EVP";
   pixKeyValue?: string;
-  mercadoPagoTestMode?: boolean;
-  mercadoPagoPollTimeoutMs?: number;
-  mercadoPagoPollIntervalMs?: number;
-  mercadoPagoAcceptProcessedOnTimeout?: boolean;
+  payoutPollTimeoutMs?: number;
+  payoutPollIntervalMs?: number;
 }
 
 export class RelayerAgent {
@@ -156,35 +147,28 @@ export class RelayerAgent {
   private attestationUrl: string;
   private pollIntervalMs: number;
   private mockMode: boolean;
-  private mpConfig: {
-    accessToken: string;
-    pixKeyType: "CPF" | "EMAIL" | "PHONE" | "EVP";
-    pixKeyValue: string;
-    testMode: boolean;
-    pollTimeoutMs: number;
-    pollIntervalMs: number;
-    acceptProcessedOnTimeout: boolean;
-  };
+  private payoutProvider: PayoutProvider | undefined;
+  private payoutApiHost: string;
+  private pixKeyType: "CPF" | "CNPJ" | "EMAIL" | "PHONE" | "EVP";
+  private pixKeyValue: string;
+  private payoutPollTimeoutMs: number;
+  private payoutPollIntervalMs: number;
   private signerAddress!: string;
   private running = false;
   private processedOrders = new Set<number>();
 
   constructor(opts: RelayerAgentOpts) {
-    // NonceManager avoids nonce reuse across many sequential txs.
     const signerWithNonce = new NonceManager(opts.signer);
     this.escrow = new Contract(opts.escrowAddress, ESCROW_ABI, signerWithNonce);
     this.attestationUrl = opts.attestationServiceUrl;
     this.pollIntervalMs = opts.pollIntervalMs ?? 2000;
     this.mockMode = opts.mockMode ?? true;
-    this.mpConfig = {
-      accessToken: opts.mercadoPagoAccessToken ?? "",
-      pixKeyType: opts.pixKeyType ?? "EVP",
-      pixKeyValue: opts.pixKeyValue ?? "",
-      testMode: opts.mercadoPagoTestMode ?? true,
-      pollTimeoutMs: opts.mercadoPagoPollTimeoutMs ?? 60_000,
-      pollIntervalMs: opts.mercadoPagoPollIntervalMs ?? 3_000,
-      acceptProcessedOnTimeout: opts.mercadoPagoAcceptProcessedOnTimeout ?? false,
-    };
+    this.payoutProvider = opts.payoutProvider;
+    this.payoutApiHost = opts.payoutProvider?.apiHost ?? "api.asaas.com";
+    this.pixKeyType = opts.pixKeyType ?? "EVP";
+    this.pixKeyValue = opts.pixKeyValue ?? "";
+    this.payoutPollTimeoutMs = opts.payoutPollTimeoutMs ?? 60_000;
+    this.payoutPollIntervalMs = opts.payoutPollIntervalMs ?? 3_000;
   }
 
   private async ensureAddress(): Promise<string> {
@@ -201,19 +185,18 @@ export class RelayerAgent {
   static fromConfig(config: RelayerConfig): RelayerAgent {
     const provider = new JsonRpcProvider(config.rpcUrl);
     const wallet = new Wallet(config.relayerPrivateKey, provider);
+    const payoutProvider = createPayoutProvider();
     return new RelayerAgent({
       signer: wallet,
       escrowAddress: config.escrowAddress,
       attestationServiceUrl: config.attestationServiceUrl,
       pollIntervalMs: config.pollIntervalMs,
       mockMode: config.mockMode,
-      mercadoPagoAccessToken: config.mercadoPagoAccessToken,
+      payoutProvider,
       pixKeyType: config.pixKeyType,
       pixKeyValue: config.pixKeyValue,
-      mercadoPagoTestMode: config.mercadoPagoTestMode,
-      mercadoPagoPollTimeoutMs: config.mercadoPagoPollTimeoutMs,
-      mercadoPagoPollIntervalMs: config.mercadoPagoPollIntervalMs,
-      mercadoPagoAcceptProcessedOnTimeout: config.mercadoPagoAcceptProcessedOnTimeout,
+      payoutPollTimeoutMs: config.payoutPollTimeoutMs,
+      payoutPollIntervalMs: config.payoutPollIntervalMs,
     });
   }
 
@@ -223,7 +206,6 @@ export class RelayerAgent {
     const order = await this.escrow.orders(orderId);
     const status = Number(order.status);
 
-    // If proof was already submitted but settlement failed earlier, retry settle.
     if (status === OrderStatus.Proven) {
       try {
         console.log(`\n[order ${orderId}] Retrying settlement...`);
@@ -263,12 +245,18 @@ export class RelayerAgent {
     let paymentResult: FiatPaymentResult;
     try {
       if (this.mockMode) {
-        paymentResult = mockFiatPayment({
-          fiatAmount: order.fiatAmount,
-          fiatRecipient: order.fiatRecipient,
-          paymentMethod: order.paymentMethod,
-        });
+        paymentResult = mockFiatPayment(
+          {
+            fiatAmount: order.fiatAmount,
+            fiatRecipient: order.fiatRecipient,
+            paymentMethod: order.paymentMethod,
+          },
+          this.payoutApiHost,
+        );
       } else {
+        if (!this.payoutProvider) {
+          throw new Error("payoutProvider is required in non-mock mode");
+        }
         paymentResult = await realFiatPayment(
           {
             fiatAmount: order.fiatAmount,
@@ -276,7 +264,13 @@ export class RelayerAgent {
             paymentMethod: order.paymentMethod,
           },
           orderId,
-          this.mpConfig,
+          this.payoutProvider,
+          {
+            pixKeyType: this.pixKeyType,
+            pixKeyValue: this.pixKeyValue,
+            pollTimeoutMs: this.payoutPollTimeoutMs,
+            pollIntervalMs: this.payoutPollIntervalMs,
+          },
         );
       }
     } catch (err: unknown) {
@@ -302,21 +296,21 @@ export class RelayerAgent {
         attestation = result.attestation;
         signature = result.signature;
       } else {
-        // Run TLSNotary prover to create a verifiable Presentation.
         console.log(`  [tlsn] Creating TLSNotary presentation...`);
+        const provider = this.payoutProvider!;
         const presentationBytes = await createPresentation({
-          accessToken: this.mpConfig.accessToken,
-          transactionId: paymentResult.mpTransactionId!,
-          testMode: this.mpConfig.testMode,
+          provider: provider.name as "mercadopago" | "asaas",
+          transactionId: paymentResult.providerTransactionId!,
+          proverEnv: provider.proverEnv(paymentResult.providerTransactionId!),
         });
         console.log(`  [tlsn] Presentation ready (${presentationBytes.length} bytes)`);
 
-        // Send to attestation service for verification + EIP-712 signing.
         console.log(`  [attest] Requesting attestation with TLSNotary proof...`);
         const result = await requestAttestationWithPresentation(
           this.attestationUrl,
           presentationBytes,
           order.paymentMethod,
+          provider.name,
         );
         attestation = result.attestation;
         signature = result.signature;
@@ -369,7 +363,10 @@ export class RelayerAgent {
     console.log(`[relayer] Agent started (address: ${addr})`);
     console.log(`[relayer] Escrow: ${this.escrow.target}`);
     console.log(`[relayer] Attestation service: ${this.attestationUrl}`);
-    console.log(`[relayer] Mode: ${this.mockMode ? "MOCK" : "LIVE (MercadoPago PIX)"}`);
+    const providerLabel = this.payoutProvider
+      ? `LIVE (${this.payoutProvider.name} PIX)`
+      : "MOCK";
+    console.log(`[relayer] Mode: ${this.mockMode ? "MOCK" : providerLabel}`);
 
     while (this.running) {
       try {
@@ -400,9 +397,21 @@ if (require.main === module) {
     console.error("Required env vars: RELAYER_PRIVATE_KEY, ESCROW_ADDRESS");
     process.exit(1);
   }
-  if (!config.mockMode && !config.mercadoPagoAccessToken) {
-    console.error("MOCK_MODE=false requires MERCADO_PAGO_ACCESS_TOKEN_TEST or MERCADO_PAGO_ACCESS_TOKEN");
-    process.exit(1);
+  if (!config.mockMode) {
+    if (config.payoutProvider === "asaas" && !config.asaasApiKey) {
+      console.error("MOCK_MODE=false with PAYOUT_PROVIDER=asaas requires ASAAS_API_KEY");
+      process.exit(1);
+    }
+    if (config.payoutProvider === "mercadopago" && !config.mercadoPagoAccessToken) {
+      console.error(
+        "MOCK_MODE=false with PAYOUT_PROVIDER=mercadopago requires MERCADO_PAGO_ACCESS_TOKEN"
+      );
+      process.exit(1);
+    }
+    if (!config.pixKeyValue) {
+      console.error("MOCK_MODE=false requires PIX_KEY");
+      process.exit(1);
+    }
   }
   const agent = RelayerAgent.fromConfig(config);
   agent.run();

@@ -6,9 +6,9 @@ const PROVER_DIR = process.env.PROVER_DIR || join(__dirname, "../../prover");
 const BIN_DIR = join(PROVER_DIR, "target/release/examples");
 
 export interface ProverConfig {
-  accessToken: string;
+  provider: "mercadopago" | "asaas";
   transactionId: string;
-  testMode?: boolean;
+  proverEnv: Record<string, string>;
   notarySigningKey?: string;
   workDir?: string;
 }
@@ -37,28 +37,31 @@ function runBinary(
   });
 }
 
+const PROVIDER_BINARIES = {
+  mercadopago: { prove: "mp_prove", present: "mp_present", prefix: "mercadopago" },
+  asaas:       { prove: "asaas_prove", present: "asaas_present", prefix: "asaas" },
+} as const;
+
 /**
- * Run the full TLSNotary prove + present pipeline.
+ * Run the full TLSNotary prove + present pipeline for the given provider.
  *
- * 1. mp_prove: MPC-TLS GET to MercadoPago, produces .attestation.tlsn + .secrets.tlsn
- * 2. mp_present: builds a Presentation with selective disclosure
+ * 1. <provider>_prove: MPC-TLS GET to the provider API, produces attestation + secrets files
+ * 2. <provider>_present: builds a Presentation with selective disclosure
  *
  * Returns the raw Presentation bytes.
  */
-export async function createPresentation(
-  config: ProverConfig,
-): Promise<Buffer> {
+export async function createPresentation(config: ProverConfig): Promise<Buffer> {
+  const bins = PROVIDER_BINARIES[config.provider];
   const workDir = config.workDir || join(PROVER_DIR, ".workdir");
   await mkdir(workDir, { recursive: true });
 
-  const attestationFile = join(workDir, "mercadopago.attestation.tlsn");
-  const secretsFile = join(workDir, "mercadopago.secrets.tlsn");
-  const presentationFile = join(workDir, "mercadopago.presentation.tlsn");
+  const prefix = bins.prefix;
+  const attestationFile = join(workDir, `${prefix}.attestation.tlsn`);
+  const secretsFile = join(workDir, `${prefix}.secrets.tlsn`);
+  const presentationFile = join(workDir, `${prefix}.presentation.tlsn`);
 
   const env: Record<string, string> = {
-    MP_ACCESS_TOKEN: config.accessToken,
-    MP_TRANSACTION_ID: config.transactionId,
-    MP_TEST_MODE: config.testMode !== false ? "true" : "false",
+    ...config.proverEnv,
     RUST_LOG: process.env.RUST_LOG || "info",
   };
 
@@ -66,17 +69,16 @@ export async function createPresentation(
     env.NOTARY_SIGNING_KEY = config.notarySigningKey;
   }
 
-  console.log(`  [prover] Running mp_prove for tx=${config.transactionId}...`);
-  await runBinary(join(BIN_DIR, "mp_prove"), [], env, workDir);
+  console.log(`  [prover] Running ${bins.prove} for tx=${config.transactionId}...`);
+  await runBinary(join(BIN_DIR, bins.prove), [], env, workDir);
   console.log(`  [prover] Attestation created`);
 
-  console.log(`  [prover] Running mp_present...`);
-  await runBinary(join(BIN_DIR, "mp_present"), [], {}, workDir);
+  console.log(`  [prover] Running ${bins.present}...`);
+  await runBinary(join(BIN_DIR, bins.present), [], {}, workDir);
   console.log(`  [prover] Presentation created`);
 
   const presentation = await readFile(presentationFile);
 
-  // Clean up temp files.
   await Promise.all([
     unlink(attestationFile).catch(() => {}),
     unlink(secretsFile).catch(() => {}),

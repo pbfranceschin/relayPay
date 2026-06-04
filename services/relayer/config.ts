@@ -5,28 +5,46 @@ export interface RelayerConfig {
   attestationServiceUrl: string;
   pollIntervalMs: number;
   mockMode: boolean;
-  mercadoPagoAccessToken: string;
-  pixKeyType: "CPF" | "EMAIL" | "PHONE" | "EVP";
+
+  // ── Payout provider ──────────────────────────────────────────────
+  payoutProvider: "asaas" | "mercadopago";
+  payoutPollTimeoutMs: number;
+  payoutPollIntervalMs: number;
+
+  // PIX recipient key (shared across providers)
+  pixKeyType: "CPF" | "CNPJ" | "EMAIL" | "PHONE" | "EVP";
   pixKeyValue: string;
+
+  // ── Asaas ────────────────────────────────────────────────────────
+  asaasApiKey: string;
+  /** true = api-sandbox.asaas.com, false = api.asaas.com */
+  asaasSandbox: boolean;
+
+  // ── MercadoPago (kept for backward compat) ───────────────────────
+  mercadoPagoAccessToken: string;
+  mpOwnerIdType: "CPF" | "CNPJ";
+  mpOwnerIdNumber: string;
   mercadoPagoTestMode: boolean;
-  /** Max time to wait for MercadoPago status (ms). Default 60s test / 15m prod. */
-  mercadoPagoPollTimeoutMs: number;
-  mercadoPagoPollIntervalMs: number;
-  /** Production: if true, after timeout still accept `processed` (debug only). */
   mercadoPagoAcceptProcessedOnTimeout: boolean;
 }
 
 export function loadConfig(overrides?: Partial<RelayerConfig>): RelayerConfig {
   const mercadoPagoTestMode = process.env.MERCADO_PAGO_TEST_MODE !== "false";
-  const pollTimeoutParsed = parseInt(
-    process.env.MERCADO_PAGO_POLL_TIMEOUT_MS || "",
+
+  const testToken = process.env.MERCADO_PAGO_ACCESS_TOKEN_TEST || "";
+  const prodToken = process.env.MERCADO_PAGO_ACCESS_TOKEN || "";
+  const mercadoPagoAccessToken = mercadoPagoTestMode
+    ? testToken || prodToken
+    : prodToken || testToken;
+
+  const rawTimeout = parseInt(
+    process.env.PAYOUT_POLL_TIMEOUT_MS ||
+    process.env.MERCADO_PAGO_POLL_TIMEOUT_MS ||
+    "",
     10,
   );
-  const defaultPollTimeout = mercadoPagoTestMode ? 60_000 : 15 * 60_000;
-  const mercadoPagoPollTimeoutMs =
-    Number.isFinite(pollTimeoutParsed) && pollTimeoutParsed > 0
-      ? pollTimeoutParsed
-      : defaultPollTimeout;
+  const payoutPollTimeoutMs =
+    Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 60_000;
 
   return {
     rpcUrl: process.env.RPC_URL || "http://127.0.0.1:8545",
@@ -35,24 +53,35 @@ export function loadConfig(overrides?: Partial<RelayerConfig>): RelayerConfig {
     attestationServiceUrl: process.env.ATTESTATION_URL || "http://127.0.0.1:3001",
     pollIntervalMs: parseInt(process.env.POLL_INTERVAL_MS || "2000", 10),
     mockMode: process.env.MOCK_MODE !== "false",
-    mercadoPagoAccessToken: process.env.MERCADO_PAGO_ACCESS_TOKEN_TEST || process.env.MERCADO_PAGO_ACCESS_TOKEN || "",
-    pixKeyType: (process.env.PIX_KEY_TYPE as any) || "EVP",
-    pixKeyValue: process.env.PIX_KEY || "",
-    mercadoPagoTestMode,
-    mercadoPagoPollTimeoutMs,
-    mercadoPagoPollIntervalMs: parseInt(
-      process.env.MERCADO_PAGO_POLL_INTERVAL_MS || "3000",
+
+    payoutProvider: ((process.env.PAYOUT_PROVIDER || "asaas").toLowerCase() as "asaas" | "mercadopago"),
+    payoutPollTimeoutMs,
+    payoutPollIntervalMs: parseInt(
+      process.env.PAYOUT_POLL_INTERVAL_MS ||
+      process.env.MERCADO_PAGO_POLL_INTERVAL_MS ||
+      "3000",
       10,
     ),
+
+    pixKeyType: (process.env.PIX_KEY_TYPE as RelayerConfig["pixKeyType"]) || "EVP",
+    pixKeyValue: process.env.PIX_KEY || "",
+
+    asaasApiKey: process.env.ASAAS_API_KEY || "",
+    asaasSandbox: process.env.ASAAS_SANDBOX !== "false",
+
+    mercadoPagoAccessToken,
+    mpOwnerIdType: (process.env.MP_OWNER_ID_TYPE as "CPF" | "CNPJ") || "CPF",
+    mpOwnerIdNumber: process.env.MP_OWNER_ID_NUMBER || "",
+    mercadoPagoTestMode,
     mercadoPagoAcceptProcessedOnTimeout:
       process.env.MERCADO_PAGO_ACCEPT_PROCESSED_ON_TIMEOUT === "true",
+
     ...overrides,
   };
 }
 
 /**
  * Minimal ABI containing only the functions and events the relayer needs.
- * This lets the agent run standalone without importing Hardhat artifacts.
  */
 export const ESCROW_ABI = [
   "event OrderCreated(uint256 indexed orderId, address indexed depositor, address token, uint256 amount, uint256 fiatAmount, bytes32 fiatRecipient, bytes32 paymentMethod, uint256 claimDeadline, uint256 fulfillmentWindow)",

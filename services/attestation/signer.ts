@@ -26,36 +26,35 @@ export interface VerifiedPayment {
   error?: string;
 }
 
-/**
- * Path to the mp_verify binary. Override with MP_VERIFY_BIN env var.
- * Defaults to the release build inside the prover workspace.
- */
 const MP_VERIFY_BIN =
   process.env.MP_VERIFY_BIN ||
   join(__dirname, "../../prover/target/release/examples/mp_verify");
 
+const ASAAS_VERIFY_BIN =
+  process.env.ASAAS_VERIFY_BIN ||
+  join(__dirname, "../../prover/target/release/examples/asaas_verify");
+
 /**
- * Verify a TLSNotary Presentation by shelling out to the Rust mp_verify
- * binary. Writes the presentation bytes to a temp file, runs mp_verify,
- * and parses the JSON output.
- *
- * Returns the parsed payment details if verification succeeds, or throws.
+ * Verify a TLSNotary Presentation by shelling out to the appropriate Rust
+ * verify binary for the given provider. Defaults to "mercadopago".
  */
 export async function verifyPresentationReal(
   presentationBytes: Buffer,
+  provider: "mercadopago" | "asaas" = "mercadopago",
 ): Promise<VerifiedPayment> {
+  const verifyBin = provider === "asaas" ? ASAAS_VERIFY_BIN : MP_VERIFY_BIN;
   const tempPath = join(tmpdir(), `relaypay-pres-${randomUUID()}.tlsn`);
   try {
     await writeFile(tempPath, presentationBytes);
 
     const output = await new Promise<string>((resolve, reject) => {
       execFile(
-        MP_VERIFY_BIN,
+        verifyBin,
         [tempPath],
         { timeout: 30_000, maxBuffer: 1024 * 1024 },
         (error, stdout, stderr) => {
           if (error) {
-            reject(new Error(`mp_verify failed: ${stderr || error.message}`));
+            reject(new Error(`${verifyBin} failed: ${stderr || error.message}`));
           } else {
             resolve(stdout);
           }
@@ -89,7 +88,6 @@ export async function verifyPresentationReal(
 
 /**
  * Mock TLSNotary verification. Always returns true.
- * Used when running in mock mode (e.g. e2e tests).
  */
 export function verifyPresentationMock(_presentation: unknown): boolean {
   return true;

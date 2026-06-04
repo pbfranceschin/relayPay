@@ -1,12 +1,14 @@
 import express, { Request, Response } from "express";
 import { ethers, Wallet } from "ethers";
+import { config as loadEnv } from "dotenv";
 import {
   verifyPresentationMock,
   verifyPresentationReal,
   signPaymentDetails,
 } from "./signer";
 import { PaymentDetailsInput } from "../shared/types";
-import { MERCADOPAGO_API_HOST } from "../shared/mercadopago";
+
+loadEnv();
 
 // ── Configuration ───────────────────────────────────────────────
 
@@ -14,15 +16,31 @@ const PORT = parseInt(process.env.ATTESTATION_PORT || "3001", 10);
 const WITNESS_PRIVATE_KEY = process.env.WITNESS_PRIVATE_KEY;
 const VERIFIER_ADDRESS = process.env.VERIFIER_ADDRESS;
 const CHAIN_ID = process.env.CHAIN_ID;
-/** If true, only `approved` is accepted from the TLSNotary-revealed MP JSON (stricter for production). */
+
+/** If true, only `approved` is accepted from MP (stricter for production). */
 const MP_ATTESTATION_REQUIRE_APPROVED =
   process.env.MP_ATTESTATION_REQUIRE_APPROVED === "true";
+
+const ALLOWED_HOSTS = new Set([
+  "api.mercadopago.com",
+  "api.asaas.com",
+  "api-sandbox.asaas.com",
+]);
 
 function isBytes32Hex(v: unknown): v is string {
   return typeof v === "string" && /^0x[0-9a-fA-F]{64}$/.test(v);
 }
 
-// ── Server factory (allows programmatic use in tests) ───────────
+function isTerminalSuccess(serverName: string, status: string): boolean {
+  if (serverName === "api.mercadopago.com") {
+    if (MP_ATTESTATION_REQUIRE_APPROVED) return status === "approved";
+    return status === "approved" || status === "processed";
+  }
+  // Asaas (prod or sandbox)
+  return status === "DONE";
+}
+
+// ── Server factory ──────────────────────────────────────────────
 
 export function createServer(opts: {
   witnessWallet: Wallet;
@@ -32,7 +50,7 @@ export function createServer(opts: {
   const app = express();
   app.use(express.json({ limit: "10mb" }));
 
-  // ── Legacy endpoint: mock mode (caller supplies payment details) ──
+  // ── Legacy endpoint: mock mode ────────────────────────────────
   app.post("/attest", async (req: Request, res: Response) => {
     try {
       const {
@@ -96,7 +114,7 @@ export function createServer(opts: {
   // ── New endpoint: real TLSNotary presentation verification ────
   app.post("/attest-presentation", async (req: Request, res: Response) => {
     try {
-      const { presentation, paymentMethod } = req.body;
+      const { presentation, paymentMethod, provider = "mercadopago" } = req.body;
 
       if (!presentation || typeof presentation !== "string") {
         res.status(400).json({ error: "presentation (base64) is required" });
@@ -106,10 +124,14 @@ export function createServer(opts: {
         res.status(400).json({ error: "paymentMethod must be a bytes32 hex string" });
         return;
       }
+      if (provider !== "mercadopago" && provider !== "asaas") {
+        res.status(400).json({ error: "provider must be 'mercadopago' or 'asaas'" });
+        return;
+      }
 
-      console.log("[attestation] Verifying TLSNotary presentation...");
+      console.log(`[attestation] Verifying TLSNotary presentation (provider=${provider})...`);
       const presentationBuf = Buffer.from(presentation, "base64");
-      const verified = await verifyPresentationReal(presentationBuf);
+      const verified = await verifyPresentationReal(presentationBuf, provider);
 
       console.log(
         `[attestation] Verified: server=${verified.serverName} ` +
@@ -117,42 +139,23 @@ export function createServer(opts: {
         `amount=${verified.totalAmount}`
       );
 
-      // Validate the payment was to MercadoPago.
-      if (verified.serverName !== MERCADOPAGO_API_HOST) {
+      if (!ALLOWED_HOSTS.has(verified.serverName)) {
         res.status(400).json({
-          error: `Server mismatch: expected ${MERCADOPAGO_API_HOST}, got ${verified.serverName}`,
+          error: `Server not allowed: ${verified.serverName}. Allowed: ${[...ALLOWED_HOSTS].join(", ")}`,
         });
         return;
       }
 
-      if (MP_ATTESTATION_REQUIRE_APPROVED) {
-        if (verified.status !== "approved") {
-          res.status(400).json({
-            error: `Payment not approved (MP_ATTESTATION_REQUIRE_APPROVED=true): status=${verified.status}`,
-          });
-          return;
-        }
-      } else if (verified.status !== "approved" && verified.status !== "processed") {
+      if (!isTerminalSuccess(verified.serverName, verified.status)) {
         res.status(400).json({
-          error:
-            `Payment not settled: status=${verified.status} ` +
-            `(lenient mode accepts 'approved' or 'processed'; ` +
-            `set MP_ATTESTATION_REQUIRE_APPROVED=true to require 'approved' only).`,
+          error: `Payment not settled: server=${verified.serverName} status=${verified.status}`,
         });
         return;
       }
 
-      // Map verified fields to on-chain PaymentDetails.
-      const serverIdentity = ethers.keccak256(
-        ethers.toUtf8Bytes(verified.serverName)
-      );
-      const fiatRecipient = ethers.keccak256(
-        ethers.toUtf8Bytes(verified.recipientIdNumber)
-      );
-      const transactionId = ethers.keccak256(
-        ethers.toUtf8Bytes(verified.transactionId)
-      );
-      // Amount in centavos (MercadoPago returns reais).
+      const serverIdentity = ethers.keccak256(ethers.toUtf8Bytes(verified.serverName));
+      const fiatRecipient = ethers.keccak256(ethers.toUtf8Bytes(verified.recipientIdNumber));
+      const transactionId = ethers.keccak256(ethers.toUtf8Bytes(verified.transactionId));
       const fiatAmount = BigInt(Math.round(verified.totalAmount * 100));
 
       const details: PaymentDetailsInput = {
@@ -188,6 +191,14 @@ export function createServer(opts: {
     }
   });
 
+  // Asaas withdrawal validation webhook — responds APPROVED to every transfer request.
+  // In production you'd validate the transfer details before approving.
+  app.post("/withdrawal-webhook", (req: Request, res: Response) => {
+    const id = req.body?.id ?? req.body?.transfer?.id ?? "unknown";
+    console.log(`[webhook] Auto-approving withdrawal: ${id}`);
+    res.json({ status: "APPROVED" });
+  });
+
   app.get("/health", (_req: Request, res: Response) => {
     res.json({ status: "ok" });
   });
@@ -215,6 +226,7 @@ if (require.main === module) {
     console.log(`[attestation] Witness address: ${wallet.address}`);
     console.log(`[attestation] Verifier:        ${VERIFIER_ADDRESS}`);
     console.log(`[attestation] Chain ID:        ${CHAIN_ID}`);
+    console.log(`[attestation] Allowed hosts:   ${[...ALLOWED_HOSTS].join(", ")}`);
     console.log(
       `[attestation] MP status mode:  ${
         MP_ATTESTATION_REQUIRE_APPROVED

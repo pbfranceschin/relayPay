@@ -23,11 +23,11 @@ Depositor                Escrow Contract              Relayer
    │   (locks crypto)         │                          │
    │                          │◄── claimOrder() ─────────│
    │                          │                          │
-   │                          │    [relayer pays fiat     │
-   │                          │     off-chain]            │
+   │                          │    [relayer pays fiat    │
+   │                          │     off-chain]           │
    │                          │                          │
    │                          │◄── submitProof() ────────│
-   │                          │    (TLSNotary attestation)│
+   │                          │   (TLSNotary attestation)│
    │                          │                          │
    │                          │── [settlement delay] ───►│
    │                          │                          │

@@ -97,16 +97,16 @@ Consider a concrete example: Alice holds USDC and wants to pay a Brazilian merch
 
 2. **Bob (a relayer agent)** monitors the contract, sees the order, and evaluates profitability. The 5 USDC fee exceeds his cost of sending R$500 via MercadoPago. Bob calls `claimOrder(orderId)`.
 
-3. **Bob pays R$500** to `merchant@store.com` via MercadoPago's PIX Payout API.
+3. **Bob pays R$500** to `merchant@store.com` via Asaas's PIX Transfer API.
 
-4. **Bob queries MercadoPago** to confirm the payment: `GET /v1/payments/{id}`. The response includes `"status": "approved"`, `"transaction_amount": 500.00`, and the recipient key.
+4. **Bob queries Asaas** to confirm the payment: `GET /v3/transfers/{id}`. The response includes `"status": "DONE"`, `"value": 500.00`, and the recipient PIX key.
 
-5. **Bob generates a TLSNotary attestation** of this API response. The Notary server co-operated the TLS session via MPC and signs an attestation binding the payment confirmation to MercadoPago's TLS certificate.
+5. **Bob generates a TLSNotary attestation** of this API response. The Notary server co-operated the TLS session via MPC and signs an attestation binding the payment confirmation to Asaas's TLS certificate.
 
 6. **Bob submits the attestation** on-chain. The contract verifies:
    - The attestation is signed by a trusted Notary.
-   - The attested server is `api.mercadopago.com`.
-   - The attested payment status is `approved`.
+   - The attested server is `api.asaas.com`.
+   - The attested payment status is `DONE`.
    - The attested amount matches the order (R$500).
    - The attested recipient matches the order (`merchant@store.com`).
 
@@ -355,7 +355,7 @@ For volatile assets (ETH), the depositor bears slippage risk between order creat
 
 ### 8.4 Deployment
 
-The protocol is designed to be chain-agnostic and deployable on any EVM-compatible network. The initial deployment targets **Base** (Coinbase L2) for its low transaction costs, fast finality, native USDC support, and alignment with crypto on/off-ramp use cases.
+The protocol is designed to be chain-agnostic and deployable on any EVM-compatible network. The current testnet deployment runs on **Ethereum Sepolia** with Circle's USDC (`0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238`). The target mainnet deployment is **Base** (Coinbase L2) for its low transaction costs, fast finality, native USDC support, and alignment with crypto on/off-ramp use cases.
 
 ---
 
@@ -410,27 +410,30 @@ PIX is Brazil's instant payment system, operated by the Central Bank of Brazil (
 
 Brazil also has one of the largest cryptocurrency-interested populations globally, yet is underserved by decentralized on/off-ramp solutions. No existing decentralized protocol offers trustless PIX payment verification. ZKP2P, the closest comparable protocol, supports Venmo, Revolut, and MercadoPago in other regions but does not currently support PIX.
 
-### 10.2 MercadoPago as Initial Payment Rail
+### 10.2 Asaas as Initial Payment Rail
 
-MercadoPago is Latin America's largest digital payment platform and a natural fit as the first supported payment method:
+Asaas is a Brazilian fintech platform purpose-built for programmable payments, and the first supported payment method in RelayPay:
 
-- **PIX Payout API**: programmatic `POST /v1/payouts/pix` enables relayer agents to send PIX payments via API, fully automatable.
-- **Payment Query API**: `GET /v1/payments/{id}` returns structured JSON with payment status, amount, recipient, and transaction ID, ideal for TLSNotary attestation.
-- **TLS 1.2 compatibility**: MercadoPago's API supports TLS 1.2, compatible with TLSNotary's current implementation.
-- **Individual access**: API credentials are available to individual MercadoPago account holders, not restricted to businesses.
-- **Long-lived tokens**: API access tokens do not expire on short intervals, enabling persistent agent operation.
+- **Transfer API**: programmatic `POST /v3/transfers` enables relayer agents to send PIX payments via API, fully automatable.
+- **Transfer Query API**: `GET /v3/transfers/{id}` returns structured JSON with transfer status, amount, recipient PIX key, and transaction ID, ideal for TLSNotary attestation.
+- **TLS 1.2 compatibility**: Asaas's API supports TLS 1.2, compatible with TLSNotary's current implementation.
+- **Business and individual access**: API credentials are available to verified Asaas account holders.
+- **Withdrawal webhook**: Asaas requires a webhook confirmation (Evento Crítico) before executing each transfer, providing an additional authorization layer that the relayer agent handles automatically.
+
+MercadoPago is also supported as an alternative payment rail, using `POST /v1/payouts/pix` for payouts and `GET /v1/payments/{id}` for attestation. Both providers share the same on-chain escrow and TLSNotary proof format; the payment method identifier in the order (`keccak256("asaas-pix")` vs `keccak256("mercadopago-pix")`) determines which provider the relayer uses.
 
 ### 10.3 Expansion Path
 
-After MercadoPago, the protocol can expand to additional payment methods:
+The protocol currently supports two payment rails and can expand further:
 
-| Payment Method | Region | API Automatable | TLSNotary Compatible |
-|---|---|---|---|
-| MercadoPago PIX | Brazil | Yes | Yes (TLS 1.2) |
-| Stripe | Global | Yes | Yes (TLS 1.2) |
-| PayPal | Global | Yes | Yes (TLS 1.2) |
-| Wise | Global | Yes | Yes (TLS 1.2) |
-| Bank web portals | Brazil | No (browser plugin) | Yes (per-bank plugin) |
+| Payment Method | Region | API Automatable | TLSNotary Compatible | Status |
+|---|---|---|---|---|
+| Asaas PIX | Brazil | Yes | Yes (TLS 1.2) | **Live (production-tested)** |
+| MercadoPago PIX | Brazil | Yes | Yes (TLS 1.2) | Supported |
+| Stripe | Global | Yes | Yes (TLS 1.2) | Planned |
+| PayPal | Global | Yes | Yes (TLS 1.2) | Planned |
+| Wise | Global | Yes | Yes (TLS 1.2) | Planned |
+| Bank web portals | Brazil | No (browser plugin) | Yes (per-bank plugin) | Planned |
 
 Each new payment method requires: (1) a TLSNotary proof configuration (API endpoint, fields to disclose) and (2) a corresponding payment method identifier registered in the escrow contract. No contract upgrades are needed.
 
@@ -438,12 +441,12 @@ Each new payment method requires: (1) a TLSNotary proof configuration (API endpo
 
 ## 11. Roadmap
 
-### Phase 1 -- Foundation (Testnet)
+### Phase 1 -- Foundation (Testnet) ✓ Complete
 
 - Escrow smart contract with single-Notary verification.
-- Self-hosted TLSNotary Notary server.
-- MercadoPago PIX relayer agent (Rust, fully automated).
-- End-to-end testnet demonstration: deposit, fulfill, prove, settle.
+- In-process TLSNotary Notary (co-located with the relayer agent for Phase 1 simplicity).
+- Asaas PIX relayer agent (Rust, fully automated). MercadoPago also supported.
+- End-to-end production demonstration on Ethereum Sepolia: real PIX payment via Asaas → TLSNotary proof → on-chain settlement with Circle USDC.
 
 ### Phase 2 -- Mainnet Launch
 
@@ -471,6 +474,6 @@ The architecture is deliberately minimal. A single escrow contract and a Notary 
 
 The trust model starts pragmatic (single self-hosted Notary) and evolves toward full trustlessness through optimistic notarization with staking and retroactive slashing, and eventual on-chain ZK verification. Each phase strictly reduces the trust required without changing the core protocol.
 
-PIX and Brazil represent the ideal launch market: a massive instant payment system, a crypto-engaged population, and an underserved gap in decentralized infrastructure. MercadoPago's API-driven PIX support enables fully automated relayer agents from day one.
+PIX and Brazil represent the ideal launch market: a massive instant payment system, a crypto-engaged population, and an underserved gap in decentralized infrastructure. Asaas's API-driven PIX support enables fully automated relayer agents from day one, with MercadoPago supported as an additional rail.
 
 The fiat-crypto boundary is the last major friction point in cryptocurrency adoption. RelayPay makes crossing it trustless.

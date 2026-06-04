@@ -13,7 +13,12 @@
     "prover:build": "cd prover && cargo build --release --example mp_prove --example mp_present --example mp_verify",
     "prover:prove": "cd prover && cargo run --release --example mp_prove",
     "prover:present": "cd prover && cargo run --release --example mp_present",
-    "prover:verify": "cd prover && cargo run --release --example mp_verify"
+    "prover:verify": "cd prover && cargo run --release --example mp_verify",
+    "prover:build:asaas": "cd prover && cargo build --release --example asaas_prove --example asaas_present --example asaas_verify",
+    "prover:prove:asaas": "cd prover && cargo run --release --example asaas_prove",
+    "prover:present:asaas": "cd prover && cargo run --release --example asaas_present",
+    "prover:verify:asaas": "cd prover && cargo run --release --example asaas_verify",
+    "cancel-orders": "hardhat run scripts/cancel-order.ts --network sepolia"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-toolbox": "^5.0.0",
